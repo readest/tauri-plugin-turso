@@ -184,10 +184,11 @@ impl DbConnection {
     /// BLOB as one JSON number per byte.
     pub async fn write_blob_file(
         &self,
+        roots: &[PathBuf],
         path: &str,
         parts: Vec<BlobPart>,
     ) -> Result<Vec<u64>, Error> {
-        let mut file = std::fs::File::create(self.beside(path)?)?;
+        let mut file = std::fs::File::create(self.beside(roots, path)?)?;
         let mut lengths = Vec::with_capacity(parts.len());
         for part in parts {
             let bytes = match part {
@@ -197,7 +198,7 @@ impl DbConnection {
                     offset,
                     length,
                 } => {
-                    let mut source = std::fs::File::open(self.beside(&path)?)?;
+                    let mut source = std::fs::File::open(self.beside(roots, &path)?)?;
                     source.seek(SeekFrom::Start(offset))?;
                     let mut bytes = vec![0; length as usize];
                     source.read_exact(&mut bytes)?;
@@ -227,7 +228,9 @@ impl DbConnection {
 
     /// `path` inside the database's directory. Only plain relative paths:
     /// no `..`, root or drive prefix.
-    fn beside(&self, path: &str) -> Result<PathBuf, Error> {
+    /// `path` in the database's directory, refused unless it resolves,
+    /// through any symlink, inside one of `roots`.
+    fn beside(&self, roots: &[PathBuf], path: &str) -> Result<PathBuf, Error> {
         let dir = self.dir.as_ref().ok_or_else(|| {
             Error::OperationNotSupported("an in-memory database has no directory".into())
         })?;
@@ -241,7 +244,24 @@ impl DbConnection {
                 "'{path}' must stay inside the database directory"
             )));
         }
-        Ok(dir.join(relative))
+        let full = dir.join(relative);
+        // The file itself if it exists (a dangling symlink fails here), else
+        // the directory it would be created in.
+        let real = if full.symlink_metadata().is_ok() {
+            full.canonicalize()?
+        } else {
+            full.parent().unwrap_or(dir).canonicalize()?
+        };
+        if !roots
+            .iter()
+            .filter_map(|root| root.canonicalize().ok())
+            .any(|root| real.starts_with(root))
+        {
+            return Err(Error::InvalidPath(format!(
+                "'{path}' is outside the app's directories"
+            )));
+        }
+        Ok(full)
     }
 
     pub async fn close(&self) {
@@ -344,7 +364,7 @@ mod tests {
             audio_of("a"),
         ];
         let lengths = conn
-            .write_blob_file("packs/tmp-new.mp3", parts)
+            .write_blob_file(std::slice::from_ref(&dir), "packs/tmp-new.mp3", parts)
             .await
             .expect("write blob file");
 
@@ -366,7 +386,9 @@ mod tests {
             "",
         ] {
             assert!(
-                conn.write_blob_file(path, vec![]).await.is_err(),
+                conn.write_blob_file(std::slice::from_ref(&dir), path, vec![])
+                    .await
+                    .is_err(),
                 "wrote to {path:?}"
             );
         }
@@ -376,9 +398,61 @@ mod tests {
             length: 1,
         };
         assert!(conn
-            .write_blob_file("packs/x.mp3", vec![outside])
+            .write_blob_file(std::slice::from_ref(&dir), "packs/x.mp3", vec![outside])
             .await
             .is_err());
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[tokio::test]
+    async fn write_blob_file_refuses_a_database_outside_the_app_directories() {
+        // `load` takes any absolute path, so the database itself may sit
+        // anywhere; only the app's own directories may be written.
+        let (conn, dir) = disk_conn("outside-roots").await;
+        let root = dir.join("packs");
+        assert!(conn
+            .write_blob_file(&[root], "x.mp3", vec![])
+            .await
+            .is_err());
+        assert!(!dir.join("x.mp3").exists());
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_blob_file_does_not_follow_a_symlink_out_of_the_app_directories() {
+        use std::os::unix::fs::symlink;
+        let (conn, dir) = disk_conn("symlink").await;
+        let outside = dir.with_extension("outside");
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).expect("create outside dir");
+        std::fs::write(outside.join("secret.mp3"), [1, 2, 3]).expect("write outside file");
+        symlink(&outside, dir.join("packs/out")).expect("dir symlink");
+        symlink(outside.join("secret.mp3"), dir.join("packs/secret.mp3")).expect("file symlink");
+        symlink(outside.join("new.mp3"), dir.join("packs/dangling.mp3")).expect("dangling symlink");
+        let roots = [dir.clone()];
+
+        for path in ["packs/out/x.mp3", "packs/secret.mp3", "packs/dangling.mp3"] {
+            assert!(
+                conn.write_blob_file(&roots, path, vec![]).await.is_err(),
+                "wrote through {path:?}"
+            );
+        }
+        let read_out = BlobPart::Range {
+            path: "packs/secret.mp3".into(),
+            offset: 0,
+            length: 1,
+        };
+        assert!(conn
+            .write_blob_file(&roots, "packs/x.mp3", vec![read_out])
+            .await
+            .is_err());
+        assert!(!outside.join("x.mp3").exists() && !outside.join("new.mp3").exists());
+        assert_eq!(
+            std::fs::read(outside.join("secret.mp3")).unwrap(),
+            vec![1, 2, 3]
+        );
+        std::fs::remove_dir_all(&outside).expect("clean up outside");
         std::fs::remove_dir_all(&dir).expect("clean up");
     }
 
@@ -396,7 +470,7 @@ mod tests {
         };
         for part in [audio_of("null"), audio_of("absent"), short] {
             assert!(conn
-                .write_blob_file("packs/x.mp3", vec![part])
+                .write_blob_file(std::slice::from_ref(&dir), "packs/x.mp3", vec![part])
                 .await
                 .is_err());
         }

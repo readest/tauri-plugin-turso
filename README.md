@@ -379,7 +379,7 @@ await db.batch([
 
 ### `db.writeBlobFile(path, parts)`
 
-Writes a file from the database's BLOBs and from byte ranges of other files, without moving the bytes through the IPC bridge (which on Android carries a BLOB as one JSON number per byte). `path` and every `range` path are relative to the database file's directory and may not leave it. The file is replaced, and the call resolves to each part's length.
+Writes a file from the database's BLOBs and from byte ranges of other files, without moving the bytes through the IPC bridge (which on Android carries a BLOB as one JSON number per byte). `path` and every `range` path are relative to the database file's directory and may not leave it. They must also resolve, through any symlink, inside the app's data, local data or cache directory, because `load` accepts any absolute path. The file is replaced, and the call resolves to each part's length.
 
 ```typescript
 const lengths = await db.writeBlobFile("packs/chapter-1.mp3", [

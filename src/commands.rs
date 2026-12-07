@@ -1,5 +1,6 @@
 use indexmap::IndexMap;
 use serde_json::Value as JsonValue;
+use std::path::PathBuf;
 use tauri::{command, AppHandle, Manager, Runtime, State};
 
 use crate::models::{BlobPart, LoadOptions, PingRequest, PingResponse, QueryResult};
@@ -101,7 +102,8 @@ pub(crate) async fn batch(
 /// files there, without moving the bytes through the IPC bridge. Returns each
 /// part's length.
 #[command]
-pub(crate) async fn write_blob_file(
+pub(crate) async fn write_blob_file<R: Runtime>(
+    app: AppHandle<R>,
     db_instances: State<'_, DbInstances>,
     db: String,
     path: String,
@@ -114,7 +116,19 @@ pub(crate) async fn write_blob_file(
             .ok_or_else(|| Error::DatabaseNotLoaded(db.clone()))?
             .clone()
     };
-    conn.write_blob_file(&path, parts).await
+    // `load` accepts any absolute path, so confine the write to the app's own
+    // directories; a script in the webview could otherwise write any bytes
+    // anywhere the app process can.
+    let resolver = app.path();
+    let roots: Vec<PathBuf> = [
+        resolver.app_data_dir(),
+        resolver.app_local_data_dir(),
+        resolver.app_cache_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    conn.write_blob_file(&roots, &path, parts).await
 }
 
 /// Close a database connection
