@@ -32,6 +32,7 @@ pub fn init_with_config<R: Runtime>(config: Config) -> TauriPlugin<R> {
             commands::execute,
             commands::batch,
             commands::select,
+            commands::write_blob_file,
             commands::close,
             commands::ping,
             commands::get_config

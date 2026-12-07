@@ -403,10 +403,22 @@
           "markdownDescription": "Denies the sync command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-load`\n- `allow-execute`\n- `allow-batch`\n- `allow-select`\n- `allow-close`\n- `allow-get-config`",
+          "description": "Enables the write_blob_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-write-blob-file",
+          "markdownDescription": "Enables the write_blob_file command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the write_blob_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-write-blob-file",
+          "markdownDescription": "Denies the write_blob_file command without any pre-configured scope."
+        },
+        {
+          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-load`\n- `allow-execute`\n- `allow-batch`\n- `allow-select`\n- `allow-write-blob-file`\n- `allow-close`\n- `allow-get-config`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-load`\n- `allow-execute`\n- `allow-batch`\n- `allow-select`\n- `allow-close`\n- `allow-get-config`"
+          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-load`\n- `allow-execute`\n- `allow-batch`\n- `allow-select`\n- `allow-write-blob-file`\n- `allow-close`\n- `allow-get-config`"
         }
       ]
     }

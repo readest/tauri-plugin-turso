@@ -35,6 +35,24 @@ pub struct LoadOptions {
     pub experimental: Vec<String>,
 }
 
+/// One piece of a file written by `write_blob_file`.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BlobPart {
+    /// The BLOB in the first column of the query's first row.
+    Query {
+        query: String,
+        #[serde(default)]
+        values: Vec<serde_json::Value>,
+    },
+    /// A byte range of a file in the database's directory.
+    Range {
+        path: String,
+        offset: u64,
+        length: u64,
+    },
+}
+
 /// Result of an execute operation
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

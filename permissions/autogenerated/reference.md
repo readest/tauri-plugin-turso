@@ -8,6 +8,7 @@ Default permissions for the plugin
 - `allow-execute`
 - `allow-batch`
 - `allow-select`
+- `allow-write-blob-file`
 - `allow-close`
 - `allow-get-config`
 
@@ -250,6 +251,32 @@ Enables the sync command without any pre-configured scope.
 <td>
 
 Denies the sync command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`turso:allow-write-blob-file`
+
+</td>
+<td>
+
+Enables the write_blob_file command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`turso:deny-write-blob-file`
+
+</td>
+<td>
+
+Denies the write_blob_file command without any pre-configured scope.
 
 </td>
 </tr>

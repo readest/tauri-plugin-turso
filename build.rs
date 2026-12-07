@@ -3,6 +3,7 @@ const COMMANDS: &[&str] = &[
     "execute",
     "batch",
     "select",
+    "write_blob_file",
     "close",
     "ping",
     "get_config",

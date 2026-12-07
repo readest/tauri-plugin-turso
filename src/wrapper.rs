@@ -2,19 +2,23 @@ use futures::lock::Mutex;
 use indexmap::IndexMap;
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use turso::{Builder as TursoBuilder, Connection, Database, Value};
 
 use crate::decode;
 use crate::error::Error;
-use crate::models::{EncryptionConfig, QueryResult};
+use crate::models::{BlobPart, EncryptionConfig, QueryResult};
 
 /// A wrapper around turso connection
 pub struct DbConnection {
     conn: Connection,
     #[allow(dead_code)]
     db: Database,
+    /// The database file's directory (none in memory): `write_blob_file`
+    /// paths resolve against it.
+    dir: Option<PathBuf>,
     /// turso forbids concurrent use of a single connection: its SDK returns
     /// `Misuse("concurrent use forbidden")` when two operations drive the same
     /// connection at once. Tauri dispatches each command onto its multi-threaded
@@ -36,6 +40,11 @@ impl DbConnection {
     ) -> Result<Self, Error> {
         let full_path = Self::resolve_local_path(path, &base_path)?;
         let path_str = full_path.to_string_lossy().to_string();
+        let dir = if path_str == ":memory:" {
+            None
+        } else {
+            full_path.parent().map(Path::to_path_buf)
+        };
 
         #[allow(unused_mut)]
         let mut builder = TursoBuilder::new_local(&path_str);
@@ -70,6 +79,7 @@ impl DbConnection {
         Ok(Self {
             conn,
             db,
+            dir,
             op_lock: Mutex::new(()),
         })
     }
@@ -168,6 +178,72 @@ impl DbConnection {
         Ok(())
     }
 
+    /// Writes `parts` in order to `path`, relative to the database's
+    /// directory, replacing the file, and returns each part's length. The
+    /// bytes stay on this side of the IPC bridge, which on Android carries a
+    /// BLOB as one JSON number per byte.
+    pub async fn write_blob_file(
+        &self,
+        path: &str,
+        parts: Vec<BlobPart>,
+    ) -> Result<Vec<u64>, Error> {
+        let mut file = std::fs::File::create(self.beside(path)?)?;
+        let mut lengths = Vec::with_capacity(parts.len());
+        for part in parts {
+            let bytes = match part {
+                BlobPart::Query { query, values } => self.select_blob(&query, values).await?,
+                BlobPart::Range {
+                    path,
+                    offset,
+                    length,
+                } => {
+                    let mut source = std::fs::File::open(self.beside(&path)?)?;
+                    source.seek(SeekFrom::Start(offset))?;
+                    let mut bytes = vec![0; length as usize];
+                    source.read_exact(&mut bytes)?;
+                    bytes
+                }
+            };
+            file.write_all(&bytes)?;
+            lengths.push(bytes.len() as u64);
+        }
+        Ok(lengths)
+    }
+
+    /// The BLOB in the first column of the query's first row.
+    async fn select_blob(&self, query: &str, values: Vec<JsonValue>) -> Result<Vec<u8>, Error> {
+        let _op = self.op_lock.lock().await;
+        let mut rows = self.conn.query(query, json_to_params(values)).await?;
+        match rows.next().await? {
+            Some(row) => match row.get_value(0)? {
+                Value::Blob(bytes) => Ok(bytes),
+                _ => Err(Error::UnsupportedDatatype("expected a BLOB".into())),
+            },
+            None => Err(Error::UnsupportedDatatype(
+                "expected a BLOB, got no row".into(),
+            )),
+        }
+    }
+
+    /// `path` inside the database's directory. Only plain relative paths:
+    /// no `..`, root or drive prefix.
+    fn beside(&self, path: &str) -> Result<PathBuf, Error> {
+        let dir = self.dir.as_ref().ok_or_else(|| {
+            Error::OperationNotSupported("an in-memory database has no directory".into())
+        })?;
+        let relative = Path::new(path);
+        if path.is_empty()
+            || !relative
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+        {
+            return Err(Error::InvalidPath(format!(
+                "'{path}' must stay inside the database directory"
+            )));
+        }
+        Ok(dir.join(relative))
+    }
+
     pub async fn close(&self) {
         // turso connections are cleaned up on drop; no explicit close needed.
     }
@@ -220,6 +296,112 @@ impl Default for DbInstances {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An on-disk database in a fresh temp dir, with a `packs/` folder beside it.
+    async fn disk_conn(name: &str) -> (Arc<DbConnection>, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("turso-blob-file-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("packs")).expect("create packs dir");
+        let db_path = dir.join("cache.db");
+        let conn = DbConnection::connect(db_path.to_str().unwrap(), None, dir.clone(), &[])
+            .await
+            .expect("open db");
+        conn.execute(
+            "CREATE TABLE entries (key TEXT PRIMARY KEY, audio BLOB)",
+            vec![],
+        )
+        .await
+        .expect("create table");
+        (Arc::new(conn), dir)
+    }
+
+    fn audio_of(key: &str) -> BlobPart {
+        BlobPart::Query {
+            query: "SELECT audio FROM entries WHERE key = ?".into(),
+            values: vec![json!(key)],
+        }
+    }
+
+    #[tokio::test]
+    async fn write_blob_file_concatenates_blobs_and_file_ranges() {
+        let (conn, dir) = disk_conn("concat").await;
+        for (key, audio) in [("a", json!([1, 2, 3])), ("b", json!([4, 5]))] {
+            conn.execute("INSERT INTO entries VALUES (?, ?)", vec![json!(key), audio])
+                .await
+                .expect("insert");
+        }
+        std::fs::write(dir.join("packs/old.mp3"), [9, 8, 7, 6]).expect("write old pack");
+
+        let parts = vec![
+            audio_of("a"),
+            BlobPart::Range {
+                path: "packs/old.mp3".into(),
+                offset: 1,
+                length: 2,
+            },
+            audio_of("b"),
+            audio_of("a"),
+        ];
+        let lengths = conn
+            .write_blob_file("packs/tmp-new.mp3", parts)
+            .await
+            .expect("write blob file");
+
+        assert_eq!(lengths, vec![3, 2, 2, 3]);
+        assert_eq!(
+            std::fs::read(dir.join("packs/tmp-new.mp3")).expect("read pack"),
+            vec![1, 2, 3, 8, 7, 4, 5, 1, 2, 3]
+        );
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[tokio::test]
+    async fn write_blob_file_stays_inside_the_database_directory() {
+        let (conn, dir) = disk_conn("confine").await;
+        for path in [
+            "../escape.mp3",
+            "packs/../../escape.mp3",
+            "/tmp/escape.mp3",
+            "",
+        ] {
+            assert!(
+                conn.write_blob_file(path, vec![]).await.is_err(),
+                "wrote to {path:?}"
+            );
+        }
+        let outside = BlobPart::Range {
+            path: "../cache.db".into(),
+            offset: 0,
+            length: 1,
+        };
+        assert!(conn
+            .write_blob_file("packs/x.mp3", vec![outside])
+            .await
+            .is_err());
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[tokio::test]
+    async fn write_blob_file_fails_on_a_missing_blob_or_a_short_range() {
+        let (conn, dir) = disk_conn("missing").await;
+        conn.execute("INSERT INTO entries VALUES (?, NULL)", vec![json!("null")])
+            .await
+            .expect("insert");
+        std::fs::write(dir.join("packs/old.mp3"), [1, 2]).expect("write old pack");
+        let short = BlobPart::Range {
+            path: "packs/old.mp3".into(),
+            offset: 1,
+            length: 5,
+        };
+        for part in [audio_of("null"), audio_of("absent"), short] {
+            assert!(conn
+                .write_blob_file("packs/x.mp3", vec![part])
+                .await
+                .is_err());
+        }
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
 
     async fn memory_conn() -> Arc<DbConnection> {
         // base_path is only consulted for on-disk relative paths; ":memory:"

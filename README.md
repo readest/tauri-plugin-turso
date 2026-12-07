@@ -377,6 +377,19 @@ await db.batch([
 ]);
 ```
 
+### `db.writeBlobFile(path, parts)`
+
+Writes a file from the database's BLOBs and from byte ranges of other files, without moving the bytes through the IPC bridge (which on Android carries a BLOB as one JSON number per byte). `path` and every `range` path are relative to the database file's directory and may not leave it. The file is replaced, and the call resolves to each part's length.
+
+```typescript
+const lengths = await db.writeBlobFile("packs/chapter-1.mp3", [
+  { kind: "query", query: "SELECT audio FROM clips WHERE id = ?", values: [1] },
+  { kind: "range", path: "packs/chapter-0.mp3", offset: 4096, length: 2048 },
+]);
+```
+
+A `query` part is the BLOB in the first column of the query's first row; a missing row, a non-BLOB value or a short range rejects.
+
 ### `db.sync()`
 
 Pulls the latest changes from the Turso remote into the local replica. No-op for local-only databases (returns without error). Requires the `replication` feature.
@@ -445,6 +458,7 @@ Or configure granular capabilities:
     "turso:allow-batch",
     "turso:allow-execute",
     "turso:allow-select",
+    "turso:allow-write-blob-file",
     "turso:allow-close"
   ]
 }

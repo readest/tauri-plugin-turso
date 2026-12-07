@@ -2,7 +2,7 @@ use indexmap::IndexMap;
 use serde_json::Value as JsonValue;
 use tauri::{command, AppHandle, Manager, Runtime, State};
 
-use crate::models::{LoadOptions, PingRequest, PingResponse, QueryResult};
+use crate::models::{BlobPart, LoadOptions, PingRequest, PingResponse, QueryResult};
 use crate::wrapper::DbInstances;
 use crate::Error;
 
@@ -95,6 +95,26 @@ pub(crate) async fn batch(
             .clone()
     };
     conn.batch(queries).await
+}
+
+/// Write a file beside the database from its BLOBs and from ranges of other
+/// files there, without moving the bytes through the IPC bridge. Returns each
+/// part's length.
+#[command]
+pub(crate) async fn write_blob_file(
+    db_instances: State<'_, DbInstances>,
+    db: String,
+    path: String,
+    parts: Vec<BlobPart>,
+) -> Result<Vec<u64>, Error> {
+    let conn = {
+        let instances = db_instances.0.lock().await;
+        instances
+            .get(&db)
+            .ok_or_else(|| Error::DatabaseNotLoaded(db.clone()))?
+            .clone()
+    };
+    conn.write_blob_file(&path, parts).await
 }
 
 /// Close a database connection

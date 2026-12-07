@@ -10,6 +10,8 @@ pub enum Error {
     Turso(#[from] turso::Error),
     #[error("invalid connection url: {0}")]
     InvalidDbUrl(String),
+    #[error("invalid path: {0}")]
+    InvalidPath(String),
     #[error("database {0} not loaded")]
     DatabaseNotLoaded(String),
     #[error("unsupported datatype: {0}")]

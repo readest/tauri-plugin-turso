@@ -43,6 +43,15 @@ export interface LoadOptions {
 }
 
 /** Result of an execute operation */
+/**
+ * One piece of a file written by {@link Database.writeBlobFile}: the BLOB in
+ * the first column of a query's first row, or a byte range of a file in the
+ * database's directory.
+ */
+export type BlobFilePart =
+  | { kind: "query"; query: string; values: unknown[] }
+  | { kind: "range"; path: string; offset: number; length: number };
+
 export interface QueryResult {
   /** Number of rows affected */
   rowsAffected: number;
@@ -182,6 +191,22 @@ export class Database {
    */
   async batch(queries: string[]): Promise<void> {
     await invoke("plugin:turso|batch", { db: this.path, queries });
+  }
+
+  /**
+   * **writeBlobFile**
+   *
+   * Writes `parts` in order to `path`, relative to the database's directory,
+   * replacing the file, and resolves to each part's length. The bytes never
+   * cross the IPC bridge, which on Android carries a BLOB as one JSON number
+   * per byte.
+   */
+  async writeBlobFile(path: string, parts: BlobFilePart[]): Promise<number[]> {
+    return await invoke<number[]>("plugin:turso|write_blob_file", {
+      db: this.path,
+      path,
+      parts,
+    });
   }
 
   /**

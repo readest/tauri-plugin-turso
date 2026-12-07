@@ -7,6 +7,7 @@ permissions = [
   "allow-execute",
   "allow-batch",
   "allow-select",
+  "allow-write-blob-file",
   "allow-close",
   "allow-get-config",
 ]
